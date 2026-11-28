@@ -2,33 +2,7 @@
 // Generates product sales copy with OpenAI. Requires OPENAI_API_KEY.
 
 const { generateDescription } = require('../lib/openai');
-
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Content-Type', 'application/json');
-}
-
-function parseBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => (data += chunk));
-    req.on('end', () => {
-      try {
-        resolve(data ? JSON.parse(data) : {});
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-function send(res, statusCode, payload) {
-  res.statusCode = statusCode;
-  res.end(JSON.stringify(payload));
-}
+const { parseBody, send, setCorsHeaders } = require('../lib/http');
 
 module.exports = async (req, res) => {
   setCorsHeaders(res);

@@ -1,10 +1,11 @@
 import React from 'react';
 import ProductCard from './ProductCard';
 import { useCart } from '../context/CartContext';
-import products from '../data/products.json';
+import useCatalog from '../hooks/useCatalog';
 
 const ProductGrid = () => {
   const { totalItems, setIsOpen } = useCart();
+  const { products, source, loading } = useCatalog();
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -36,7 +37,9 @@ const ProductGrid = () => {
       <main className="container mx-auto px-4 py-8">
         <h2 className="text-3xl font-bold text-center mb-2">Dog Costumes</h2>
         <p className="text-center text-gray-500 mb-8">
-          {products.length} products found
+          {loading
+            ? 'Loading products…'
+            : `${products.length} products found${source === 'api' ? ' · live catalog' : ''}`}
         </p>
 
         {products.length === 0 ? (

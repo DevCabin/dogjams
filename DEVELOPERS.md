@@ -55,6 +55,7 @@ lib/
   catalog.js             price parsing, slugs, dedupe, normalize, read/write JSON
   openai.js              OpenAI chat call (OPENAI_API_KEY)
   checkout.js            Stripe session creation + server-side pricing
+  http.js                CORS headers, JSON responses, body size cap
 src/
   main.jsx               React entry: Router + CartProvider + routes
   components/
@@ -63,6 +64,7 @@ src/
     ProductDetail.jsx    /products/:slug page
     CartDrawer.jsx       Slide-over cart + checkout redirect
   context/CartContext.jsx  Cart state, persisted to localStorage
+  hooks/useCatalog.js    Catalog loader: live API with bundled fallback
   data/products.json     The catalog (source of truth)
   utils/slugify.js       Client-side slug helper
   index.css              Tailwind directives + Fredoka font
@@ -77,12 +79,13 @@ vite.config.js           React plugin, /api proxy, LAN host
 
 1. `src/data/products.json` — the shape everything else assumes (read two entries).
 2. `lib/catalog.js` — how a product is validated, normalized and slugged.
-3. `src/context/CartContext.jsx` → `src/components/CartDrawer.jsx` — cart state and checkout.
-4. `api-server.js` — the four endpoints in one file, easiest place to see the whole API.
-5. `api/checkout.js`, `api/product.js`, `api/ai-description.js` — how the same routes work in
+3. `src/hooks/useCatalog.js` → `src/components/ProductGrid.jsx` — where products come from.
+4. `src/context/CartContext.jsx` → `src/components/CartDrawer.jsx` — cart state and checkout.
+5. `api-server.js` — every endpoint in one file, easiest place to see the whole API.
+6. `api/checkout.js`, `api/product.js`, `api/ai-description.js` — how the same routes work in
    production (raw `req`/`res`, no Express).
-6. `content.js` → `popup.js` — how a TEMU page becomes a product.
-7. `lib/checkout.js` — server-side pricing and the Stripe request.
+7. `content.js` → `popup.js` — how a TEMU page becomes a product.
+8. `lib/checkout.js` — server-side pricing and the Stripe request.
 
 ## Walkthrough
 
@@ -128,6 +131,9 @@ for bundling. Differences from the Express version:
   A 409 from GitHub (someone else committed first) is retried once with a fresh read, then surfaces
   as a 409 if the product now exists. The commit message is `Add product: <title>`, which is what
   Vercel's Git integration watches.
+* `lib/http.js` owns `setCorsHeaders`, `send` and `parseBody` for all three routes. `parseBody`
+  caps bodies at 256 kB (`413` past that), returns `{}` for an empty body and also accepts a body
+  Vercel has already parsed. Use it instead of reading `req` yourself.
 * `api/checkout.js` requires `../src/data/products.json` statically. Do not swap that for a
   `fs.readFile` — the bundler only includes files it can see statically.
 * `vercel.json` rewrites everything except `/api/*` to `index.html`, so React Router deep links
@@ -141,8 +147,13 @@ for bundling. Differences from the Express version:
 * **CartContext** keeps `{ items, isOpen }`, hydrates from `localStorage` under `dogjams_cart`,
   writes back on every change, and exposes `addItem`, `removeItem`, `updateQuantity`, `clearCart`,
   `totalItems`, `totalPrice`. Adding an item opens the drawer.
-* **ProductGrid** reads the catalog directly (`import products from '../data/products.json'`) and
-  renders `ProductCard`s. An empty catalog shows a hint instead of an empty grid.
+* **ProductGrid** gets products from `useCatalog()` and renders `ProductCard`s. An empty catalog
+  shows a hint instead of an empty grid.
+* **useCatalog** renders `src/data/products.json` immediately — the first paint never waits on the
+  network — then replaces it with `GET /api/products` and polls every 15 s while the tab is
+  visible. Where that route does not exist (production, where the catalog is bundled) it keeps
+  the bundled list and stops polling: no error toast, no console noise. **ProductDetail** uses the
+  same hook so a locally scraped product gets a working `/products/:slug` page.
 * **ProductCard** resolves its URL with `getProductSlug`, tracks a per-card "Added" state for 1.5s,
   and swaps to an inline SVG placeholder on image error.
 * **ProductDetail** looks the product up by slug; unknown slugs get a "Product not found" page.
@@ -194,6 +205,10 @@ already exist. It exits non-zero on failure. Requires `npx playwright install ch
 All endpoints accept and return JSON.
 
 ```bash
+# Read the catalog (this is what the dashboard polls)
+curl http://localhost:8000/api/products
+# → [ ...products ]
+
 # Add a product
 curl -X POST http://localhost:8000/api/product \
   -H 'Content-Type: application/json' \
@@ -228,6 +243,24 @@ curl -X POST http://localhost:8000/api/checkout \
 | AI button fails with 503 | No `OPENAI_API_KEY` in the API environment. |
 | A new product does not appear | The catalog is bundled at build time: redeploy (or restart `npm run dev`). |
 | Product page 404 | `slug` changed in the JSON. Keep existing slugs stable. |
+
+Every route shares one body cap: **1 MB** on the Express server, **256 kB** per Vercel function,
+returned as `413 { error }`. Bodies must be JSON; anything unparseable is `400 { error }` rather
+than an HTML error page.
+
+## Technical constraints
+
+Settled decisions, so you do not have to rediscover them:
+
+| Constraint | Value | Why |
+|---|---|---|
+| Images per product | 10 | `content.js` de-dupes then `slice(0, 10)`; `normalizeProduct` enforces the same cap server-side. Stripe only displays the first one. |
+| Request body | 1 MB Express / 256 kB Vercel | Products are text plus image URLs, never file uploads. |
+| Catalog storage | `src/data/products.json` | It ships as a static bundle, so a database would add a runtime dependency for zero visible benefit. Revisit when orders, stock or variants need persisting. |
+| Catalog freshness | live in dev, rebuilt in prod | `useCatalog` polls the local API; production reads whatever the last deploy bundled. |
+| Extension permissions | `activeTab`, `storage`, 3 fixed hosts, optional any-host | A new endpoint needs a `host_permissions` entry or the runtime prompt in `popup.js`. |
+| Prices | server-side only | `/api/checkout` re-prices by product id; the browser's numbers are display only. |
+| Dedupe key | `product_url` | The only stable identifier a TEMU listing has. |
 
 ## Conventions
 

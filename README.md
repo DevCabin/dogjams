@@ -27,7 +27,9 @@ Stripe Checkout  ◄── POST /api/checkout          GitHub commit to
 ```
 
 The same API also runs locally through `api-server.js` (Express) so you can develop the storefront,
-the extension and the endpoints without deploying anything.
+the extension and the endpoints without deploying anything. The storefront renders the catalog
+bundled into the build, then upgrades to `GET /api/products` whenever that route exists — so a
+product scraped locally shows up in the dashboard within about 15 seconds, no restart needed.
 
 ## Tech stack
 
@@ -129,6 +131,8 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
    refuses to accept products it cannot commit.
 3. `vercel.json` rewrites non-`/api` routes to `index.html` for React Router.
 4. Stripe redirects land on `/?checkout=success` or `/?checkout=cancelled`.
+5. Request bodies are capped at 1 MB on the Express server and 256 kB per function. Products are
+   text plus image URLs, so this only ever catches mistakes and abuse.
 
 ## Scripts
 
@@ -144,10 +148,11 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 
 ```
 ├── api/                     Vercel functions: product, ai-description, checkout
-├── lib/                     Shared server logic: catalog, OpenAI, Stripe
+├── lib/                     Shared server logic: catalog, OpenAI, Stripe, HTTP helpers
 ├── src/
 │   ├── components/          ProductGrid, ProductCard, ProductDetail, CartDrawer
 │   ├── context/             CartContext (localStorage-backed cart)
+│   ├── hooks/useCatalog.js  Live catalog via /api/products, bundled fallback
 │   ├── data/products.json   The catalog
 │   ├── utils/slugify.js     Client-side slug helper (mirrors lib/catalog.js)
 │   ├── main.jsx             Routes
@@ -164,7 +169,9 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 
 * **Not multi-tenant and not authenticated.** `POST /api/product` is unauthenticated with `*` CORS;
   treat the write endpoints as internal tools. Anyone who finds them can submit products.
-* **Products appear only after a rebuild**, because the catalog is bundled at build time.
+* **In production, products appear only after a rebuild**, because the catalog is bundled at
+  build time. Locally the dashboard polls `GET /api/products` every 15 seconds, so scraped
+  products appear without restarting anything.
 * **Stripe checkout has no order persistence or webhook** — payment succeeds, but there is no order
   record, email or fulfilment hook yet.
 * **Images and prices belong to TEMU listings.** Confirm licensing and re-check prices before

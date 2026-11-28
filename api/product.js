@@ -10,38 +10,12 @@ const {
   validateProduct,
   findDuplicate,
 } = require('../lib/catalog');
+const { parseBody, send, setCorsHeaders } = require('../lib/http');
 
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'DevCabin';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'dogjams';
 const GITHUB_PATH = process.env.GITHUB_PATH || 'src/data/products.json';
 const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
-
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Content-Type', 'application/json');
-}
-
-function parseBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => (data += chunk));
-    req.on('end', () => {
-      try {
-        resolve(data ? JSON.parse(data) : {});
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-function send(res, statusCode, payload) {
-  res.statusCode = statusCode;
-  res.end(JSON.stringify(payload));
-}
 
 function githubHeaders(token) {
   return {
@@ -155,6 +129,11 @@ module.exports = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding product:', error);
+    const statusCode = error.statusCode || 500;
+    if (statusCode < 500) {
+      send(res, statusCode, { error: error.message });
+      return;
+    }
     send(res, 500, { error: 'Failed to add product', detail: error.message });
   }
 };

@@ -29,7 +29,8 @@ const app = express();
 const PORT = process.env.PORT || 8000;
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+// Products are text plus image URLs; anything larger is a mistake or an attack.
+app.use(express.json({ limit: '1mb' }));
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'healthy', timestamp: new Date().toISOString() });
@@ -87,6 +88,18 @@ app.post('/api/checkout', async (req, res) => {
 });
 
 app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
+
+// Keep the JSON error contract even when Express rejects the body itself.
+app.use((error, _req, res, _next) => {
+  if (error?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body too large (max 1mb)' });
+  }
+  if (error instanceof SyntaxError && 'body' in error) {
+    return res.status(400).json({ error: 'Request body must be valid JSON' });
+  }
+  console.error('Unhandled API error:', error);
+  return res.status(500).json({ error: 'Internal server error' });
+});
 
 app.listen(PORT, () => {
   console.log(`DogJams API running on http://localhost:${PORT}`);
