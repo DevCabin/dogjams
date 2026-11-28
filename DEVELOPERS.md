@@ -106,6 +106,19 @@ Everything that turns unknown input into a catalog entry lives here.
 `src/utils/slugify.js` is a smaller browser copy of the slug rules, because the frontend links to
 `/products/:slug` and cannot import CommonJS server code. If you change slug rules, change both.
 
+### `lib/http.js` — request plumbing for the Vercel functions
+
+The three `api/*.js` files have no framework, so this file supplies the pieces Express gives you
+for free:
+
+* `setCorsHeaders` / `send` — one set of CORS headers and one JSON responder, so every route
+  answers with the same shape and content type.
+* `parseBody(req, limit = 256 kB)` — `asBody` normalises a string, a `Buffer`, a body Vercel has
+  already parsed, or the request stream into a plain object, so every path gets the same
+  validation. Malformed JSON throws a `400`; past `limit` it stops buffering but keeps draining
+  the request so the client still receives the `413`. An empty body resolves `{}`, which is why
+  routes can treat every field as optional.
+
 ### `api-server.js` — local API (Express)
 
 Four routes, all JSON:
@@ -131,9 +144,9 @@ for bundling. Differences from the Express version:
   A 409 from GitHub (someone else committed first) is retried once with a fresh read, then surfaces
   as a 409 if the product now exists. The commit message is `Add product: <title>`, which is what
   Vercel's Git integration watches.
-* `lib/http.js` owns `setCorsHeaders`, `send` and `parseBody` for all three routes. `parseBody`
-  caps bodies at 256 kB (`413` past that), returns `{}` for an empty body and also accepts a body
-  Vercel has already parsed. Use it instead of reading `req` yourself.
+* `lib/http.js` owns `setCorsHeaders`, `send` and `parseBody` for all three routes (walkthrough
+  above). Use `parseBody` instead of reading `req` yourself — it is the only thing enforcing the
+  256 kB cap and the JSON error shape.
 * `api/checkout.js` requires `../src/data/products.json` statically. Do not swap that for a
   `fs.readFile` — the bundler only includes files it can see statically.
 * `vercel.json` rewrites everything except `/api/*` to `index.html`, so React Router deep links
@@ -152,8 +165,10 @@ for bundling. Differences from the Express version:
 * **useCatalog** renders `src/data/products.json` immediately — the first paint never waits on the
   network — then replaces it with `GET /api/products` and polls every 15 s while the tab is
   visible. Where that route does not exist (production, where the catalog is bundled) it keeps
-  the bundled list and stops polling: no error toast, no console noise. **ProductDetail** uses the
-  same hook so a locally scraped product gets a working `/products/:slug` page.
+  the bundled list and stops polling: no error toast, no console noise. Only one request runs at a
+  time, and a failed request leaves the last good list on screen rather than reverting to the
+  bundle. **ProductDetail** uses the same hook so a locally scraped product gets a working
+  `/products/:slug` page.
 * **ProductCard** resolves its URL with `getProductSlug`, tracks a per-card "Added" state for 1.5s,
   and swaps to an inline SVG placeholder on image error.
 * **ProductDetail** looks the product up by slug; unknown slugs get a "Product not found" page.
