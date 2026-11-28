@@ -5,6 +5,7 @@
   'use strict';
 
   const DEBUG = false;
+  const MAX_IMAGES = 10;
   function log(...args) {
     if (DEBUG) console.log('[DogJams]', ...args);
   }
@@ -54,31 +55,53 @@
     return url && typeof url === 'string' && url.startsWith('http');
   }
 
+  // TEMU serves the product gallery, tag icons, cart badges and 48px thumbnails
+  // from the same CDN, so a bare "img[src*=cdn]" sweep returns the furniture too.
+  // Same rule lives in lib/catalog.js — change both.
+  function isProductImage(url) {
+    if (!isValidImageUrl(url)) return false;
+    if (/supplier-public-tag|material-put|upload_aimg\/(cart|my|banner|goods-tag)/i.test(url)) return false;
+    const width = url.match(/\/w\/(\d+)\//);
+    if (width && Number(width[1]) < 200) return false;
+    return true;
+  }
+
+  // The same photo at another size is the same photo; the query is only sizing.
+  function imageKey(url) {
+    return url.split('?')[0];
+  }
+
+  function pushImage(list, url) {
+    if (!isProductImage(url)) return;
+    const key = imageKey(url);
+    if (list.some((existing) => imageKey(existing) === key)) return;
+    list.push(url);
+  }
+
+  // On a product page the gallery is the <ol> of thumbnail <li>s — usually the
+  // second one, but pick whichever holds the most thumbnails if TEMU moves it.
+  function getGalleryList() {
+    const candidates = Array.from(document.querySelectorAll('ol')).filter(
+      (list) => list.querySelectorAll('li img').length >= 2
+    );
+    if (candidates.length === 0) return null;
+
+    const second = document.querySelector('ol:nth-of-type(2)');
+    if (second && candidates.includes(second)) return second;
+
+    return candidates.sort(
+      (a, b) => b.querySelectorAll('li img').length - a.querySelectorAll('li img').length
+    )[0];
+  }
+
   function getTemuGalleryImages() {
     const found = [];
     try {
-      // The main product image is inside the second <ol> on the page,
-      // specifically the second <li>'s <img>.
-      const allOls = document.querySelectorAll('ol');
-      if (allOls.length >= 2) {
-        const secondOl = allOls[1];
-        const lis = secondOl.querySelectorAll('li');
-        if (lis.length >= 2) {
-          const img = lis[1].querySelector('img');
-          const src = img ? (img.src || img.dataset.src) : null;
-          if (isValidImageUrl(src)) found.push(src);
-        }
-      }
-
-      // Fallback using nth-of-type in case the <ol> is typed among siblings.
-      const ol2 = document.querySelector('ol:nth-of-type(2)');
-      if (ol2) {
-        const li2 = ol2.querySelector('li:nth-of-type(2)');
-        if (li2) {
-          const img = li2.querySelector('img');
-          const src = img ? (img.src || img.dataset.src) : null;
-          if (isValidImageUrl(src) && !found.includes(src)) found.push(src);
-        }
+      const gallery = getGalleryList();
+      if (!gallery) return found;
+      for (const item of gallery.querySelectorAll('li')) {
+        const img = item.querySelector('img');
+        pushImage(found, img ? (img.src || img.dataset.src) : null);
       }
     } catch (e) {
       log('Temu gallery selector error', e);
@@ -89,24 +112,16 @@
   function getImages() {
     const images = [];
 
-    // 1. TEMU gallery image — this is the most reliable source for the
-    //    actual product photo and avoids the solid-red background element.
-    const galleryImages = getTemuGalleryImages();
-    images.push(...galleryImages);
+    // 1. Every thumbnail in the TEMU gallery — the real product photos, in order.
+    getTemuGalleryImages().forEach((url) => pushImage(images, url));
 
-    // JSON-LD images
+    // 2. JSON-LD images
     const jsonLd = getJsonLdProduct();
-    if (jsonLd?.image) {
-      if (Array.isArray(jsonLd.image)) {
-        images.push(...jsonLd.image);
-      } else {
-        images.push(jsonLd.image);
-      }
-    }
+    const jsonLdImages = jsonLd?.image ? [].concat(jsonLd.image) : [];
+    jsonLdImages.forEach((url) => pushImage(images, url));
 
-    // OpenGraph
-    const ogImage = getMetaContent('meta[property="og:image"]');
-    if (ogImage) images.push(ogImage);
+    // 3. OpenGraph
+    pushImage(images, getMetaContent('meta[property="og:image"]'));
 
     // TEMU-specific image selectors
     const selectors = [
@@ -119,12 +134,8 @@
     ];
 
     for (const sel of selectors) {
-      const els = document.querySelectorAll(sel);
-      for (const el of els) {
-        const src = el.src || el.dataset.src;
-        if (src && !images.includes(src) && src.startsWith('http')) {
-          images.push(src);
-        }
+      for (const el of document.querySelectorAll(sel)) {
+        pushImage(images, el.src || el.dataset.src);
       }
     }
 
@@ -134,11 +145,12 @@
       const visible = allImgs.filter(img => img.naturalWidth > 200 && img.naturalHeight > 200);
       if (visible.length > 0) {
         visible.sort((a, b) => (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight));
-        images.push(visible[0].src);
+        pushImage(images, visible[0].src);
       }
     }
 
-    return images.filter((url, i, arr) => arr.indexOf(url) === i).slice(0, 10);
+    // pushImage has already de-duped and rejected icons; this only caps the list.
+    return images.slice(0, MAX_IMAGES);
   }
 
   function parsePrice(input) {

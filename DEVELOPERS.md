@@ -172,6 +172,8 @@ for bundling. Differences from the Express version:
 * **ProductCard** resolves its URL with `getProductSlug`, tracks a per-card "Added" state for 1.5s,
   and swaps to an inline SVG placeholder on image error.
 * **ProductDetail** looks the product up by slug; unknown slugs get a "Product not found" page.
+  Multi-image products get a thumbnail strip under the main photo; every product starts on its
+  first image, and a broken thumbnail falls back to the inline SVG placeholder.
 * **CartDrawer** is always mounted and animates in with Tailwind transforms. Checkout posts only
   `{ id, quantity }` to `/api/checkout`, then sends the browser to the returned Stripe URL. Errors
   render inline. Prices here come from the catalog on the client, but Stripe charges the
@@ -188,8 +190,11 @@ Flow: the popup cannot read the page, so it asks the content script.
 1. `manifest.json` injects `content.js` into `https://www.temu.com/*` at `document_idle`.
 2. Popup queries the active tab and calls `chrome.tabs.sendMessage(tab.id, { action: 'scrape' })`.
 3. `content.js` answers with `{ success, data }`, scraping in this order: JSON-LD `Product` →
-   OpenGraph meta → CSS selector fallbacks. Images prefer the TEMU gallery `<ol>` then JSON-LD,
-   OG and CDN selectors; price parsing strips currency formatting.
+   OpenGraph meta → CSS selector fallbacks. Images come from **every** thumbnail in the TEMU
+   gallery `<ol>` (the second one, or whichever holds the most thumbnails if TEMU moves it), then
+   JSON-LD, OG and CDN selectors. `pushImage` de-dupes by path and drops tag icons, cart assets
+   and renders narrower than 200 px before the list is capped at 10. Price parsing strips
+   currency formatting.
 4. Popup pre-fills title, price and description for editing.
 5. **Write with AI** POSTs `{ title, description }` to `/api/ai-description`, derived from the
    configured product endpoint (`/api/product` → `/api/ai-description`). No OpenAI key in the
@@ -269,7 +274,7 @@ Settled decisions, so you do not have to rediscover them:
 
 | Constraint | Value | Why |
 |---|---|---|
-| Images per product | 10 | `content.js` de-dupes then `slice(0, 10)`; `normalizeProduct` enforces the same cap server-side. Stripe only displays the first one. |
+| Images per product | 10 | Every gallery thumbnail is collected, then de-duped, junk-filtered and capped in both `content.js` and `normalizeProduct`. Stripe only displays the first one. |
 | Request body | 1 MB Express / 256 kB Vercel | Products are text plus image URLs, never file uploads. |
 | Catalog storage | `src/data/products.json` | It ships as a static bundle, so a database would add a runtime dependency for zero visible benefit. Revisit when orders, stock or variants need persisting. |
 | Catalog freshness | live in dev, rebuilt in prod | `useCatalog` polls the local API; production reads whatever the last deploy bundled. |

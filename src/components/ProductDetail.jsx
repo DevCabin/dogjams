@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import useCatalog from '../hooks/useCatalog';
@@ -12,6 +12,12 @@ const ProductDetail = () => {
   const product = products.find(p => getProductSlug(p) === slug);
   const { addItem, totalItems, setIsOpen } = useCart();
   const [added, setAdded] = useState(false);
+  const [activeImage, setActiveImage] = useState(0);
+
+  // Each product starts on its first photo.
+  useEffect(() => {
+    setActiveImage(0);
+  }, [product?.id]);
 
   if (!product && loading) {
     return (
@@ -39,6 +45,9 @@ const ProductDetail = () => {
     setAdded(true);
     setTimeout(() => setAdded(false), 1500);
   };
+
+  const images = product.image_urls?.length ? product.image_urls : [FALLBACK_IMG];
+  const activeIndex = Math.min(activeImage, images.length - 1);
 
   return (
     <div className="min-h-screen bg-[#fafaf9]">
@@ -72,13 +81,38 @@ const ProductDetail = () => {
 
         <div className="bg-white rounded-[2.5rem] shadow-2xl shadow-indigo-100/50 overflow-hidden border border-gray-50">
           <div className="grid grid-cols-1 md:grid-cols-2">
-            <div className="bg-gray-50 flex items-center justify-center overflow-hidden">
+            <div className="bg-gray-50 flex flex-col overflow-hidden">
               <img
-                src={product.image_urls?.[0] || FALLBACK_IMG}
+                src={images[activeIndex]}
                 alt={product.title}
-                className="w-full h-[400px] md:h-[600px] object-cover transition-transform duration-500 hover:scale-110"
+                className="w-full h-[400px] md:h-[600px] object-cover"
                 onError={(e) => { e.target.src = FALLBACK_IMG; }}
               />
+              {images.length > 1 && (
+                <div className="flex gap-2 p-3 bg-white/70 justify-center overflow-x-auto">
+                  {images.map((src, index) => (
+                    <button
+                      key={src}
+                      type="button"
+                      onClick={() => setActiveImage(index)}
+                      aria-label={`Show image ${index + 1} of ${images.length}`}
+                      aria-current={index === activeIndex ? 'true' : undefined}
+                      className={`h-16 w-16 shrink-0 overflow-hidden rounded-xl border-2 transition ${
+                        index === activeIndex
+                          ? 'border-indigo-600'
+                          : 'border-transparent hover:border-indigo-300'
+                      }`}
+                    >
+                      <img
+                        src={src}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        onError={(e) => { e.currentTarget.src = FALLBACK_IMG; }}
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="p-12 flex flex-col justify-center">
               <div className="inline-block px-3 py-1 rounded-full bg-indigo-50 text-indigo-600 text-xs font-bold tracking-wider uppercase mb-4">

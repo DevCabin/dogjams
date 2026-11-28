@@ -167,8 +167,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function renderForm(data) {
-    previewImageDiv.innerHTML = data.image_urls?.[0]
-      ? `<img src="${escapeHtml(data.image_urls[0])}" alt="" style="max-width:100%;max-height:120px;border-radius:6px;">`
+    const images = data.image_urls || [];
+    const strip = images
+      .slice(0, 10)
+      .map((url) => `<img src="${escapeHtml(url)}" alt="" style="width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #e5e7eb;">`)
+      .join('');
+
+    previewImageDiv.innerHTML = images.length
+      ? `<img src="${escapeHtml(images[0])}" alt="" style="max-width:100%;max-height:120px;border-radius:6px;">` +
+        `<div style="font-size:11px;color:#6b7280;margin-top:4px;">${images.length} image${images.length === 1 ? '' : 's'} found</div>` +
+        (images.length > 1 ? `<div style="display:flex;gap:4px;overflow-x:auto;margin-top:6px;justify-content:center;">${strip}</div>` : '')
       : '';
 
     editTitle.value = data.title || '';
