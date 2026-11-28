@@ -1,9 +1,7 @@
-// popup.js
-// Uses chrome.tabs.sendMessage to ask the content script for scraped data
+// popup.js — talks to content.js for scraped data, then POSTs it to DogJams.
+// The OpenAI key used to live here; AI copy now comes from /api/ai-description
+// so no API key is ever stored in the browser.
 
-// --------------------------
-//   Helper to get the DogJams API endpoint
-// --------------------------
 const DEFAULT_ENDPOINT = 'https://dogjams.com/api/product';
 
 function getEndpoint() {
@@ -11,88 +9,58 @@ function getEndpoint() {
 }
 
 function setEndpoint(url) {
-  localStorage.setItem('dogjams_endpoint', url);
+  localStorage.setItem('dogjams_endpoint', url.replace(/\/$/, ''));
 }
 
-// --------------------------
-//   OpenAI key handling
-// --------------------------
-async function getOpenAIKey() {
-  // Prefer Chrome sync storage (requires permission in manifest)
-  if (chrome && chrome.storage && chrome.storage.sync) {
-    return new Promise((resolve, reject) => {
-      chrome.storage.sync.get(['openai_key'], (result) => {
-        if (chrome.runtime.lastError) { reject(chrome.runtime.lastError); return; }
-        const key = result.openai_key;
-        if (key) { resolve(key); return; }
-        // No key stored, prompt user
-        const userKey = prompt('Enter your OpenAI API key:');
-        if (!userKey) { reject(new Error('No key provided')); return; }
-        chrome.storage.sync.set({ openai_key: userKey }, () => {
-          if (chrome.runtime.lastError) { reject(chrome.runtime.lastError); return; }
-          localStorage.setItem('openai_key', userKey); // fallback
-          resolve(userKey);
-        });
-      });
-    });
+/** /api/product -> /api/ai-description on whichever host is configured. */
+function getAiEndpoint() {
+  try {
+    const url = new URL(getEndpoint());
+    const path = url.pathname.replace(/\/product\/?$/, '/ai-description');
+    url.pathname = path.endsWith('/ai-description') ? path : '/api/ai-description';
+    return url.toString();
+  } catch {
+    return 'https://dogjams.com/api/ai-description';
+  }
+}
+
+/** Custom endpoints need a runtime host permission in Manifest V3. */
+function requestEndpointPermission(url, done) {
+  let origin;
+  try {
+    origin = `${new URL(url).origin}/*`;
+  } catch {
+    done(false, 'Enter a full URL, e.g. https://dogjams.com/api/product');
+    return;
   }
 
-  // Fallback to localStorage
-  const key = localStorage.getItem('openai_key');
-  if (key) return Promise.resolve(key);
-
-  // Prompt user
-  const userKey = prompt('Enter your OpenAI API key:');
-  if (!userKey) return Promise.reject(new Error('No key provided'));
-  localStorage.setItem('openai_key', userKey);
-  return Promise.resolve(userKey);
-}
-
-// --------------------------
-//   OpenAI generation
-// --------------------------
-async function generateAiDescriptionOpenAI(title, description) {
-  const apiKey = await getOpenAIKey();
-  const payload = {
-    model: 'gpt-4o-mini',
-    messages: [
-      {
-        role: 'system',
-        content: 'You are a witty, persuasive e-commerce copywriter who writes fun, engaging sales copy for pet products sold on DogJams. Keep it to 1-2 short paragraphs. Be playful but clear.',
-      },
-      {
-        role: 'user',
-        content: `Write fun, compelling sales copy for a product titled "${title}". Current description: ${description || '(none provided)'}.`,
-      },
-    ],
-    temperature: 0.8,
-    max_tokens: 300,
-  };
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(payload),
+  // Must be called from the click handler so Chrome still sees a user gesture.
+  chrome.permissions.request({ origins: [origin] }, (granted) => {
+    if (chrome.runtime.lastError) {
+      done(true);
+      return;
+    }
+    done(granted, granted ? '' : `Permission to contact ${origin} was denied.`);
   });
-  const rawText = await res.text();
-  const contentType = res.headers.get('content-type') || '';
-  console.log('[DogJams] OpenAI raw status:', res.status, 'content-type:', contentType, 'body:', rawText.slice(0, 200));
-  let data;
-  try { data = JSON.parse(rawText); } catch { data = { error: rawText }; }
-  if (!res.ok) {
-    throw new Error(data.error || data.detail || `OpenAI returned status ${res.status}`);
-  }
-  if (!data.choices || !data.choices[0] || typeof data.choices[0].message.content !== 'string') {
-    throw new Error(`OpenAI returned an empty description. Raw: ${rawText.slice(0, 200)}`);
-  }
-  return data.choices[0].message.content.trim();
 }
 
-// --------------------------
-//   UI logic
-// --------------------------
+async function generateAiDescription(title, description) {
+  const res = await fetch(getAiEndpoint(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, description }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `AI request failed (status ${res.status})`);
+  }
+  if (!data.description) {
+    throw new Error('The AI endpoint returned no description.');
+  }
+  return data.description;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const sendBtn = document.getElementById('sendButton');
   const statusDiv = document.getElementById('status');
@@ -107,74 +75,88 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let currentProduct = null;
 
-  // Load saved endpoint
   endpointInput.value = getEndpoint();
 
   saveEndpointBtn.addEventListener('click', () => {
     const url = endpointInput.value.trim();
-    if (!url) { showStatus('Please enter a valid endpoint URL', 'error'); return; }
-    setEndpoint(url);
-    showStatus('Endpoint saved!', 'success');
+    if (!url) {
+      showStatus('Please enter a valid endpoint URL', 'error');
+      return;
+    }
+
+    requestEndpointPermission(url, (granted, message) => {
+      if (!granted) {
+        showStatus(message || 'Permission denied for that endpoint.', 'error');
+        return;
+      }
+      setEndpoint(url);
+      endpointInput.value = getEndpoint();
+      showStatus('Endpoint saved!', 'success');
+    });
   });
 
-  // Check active tab
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
     const isTemu = tab?.url?.includes('temu.com');
 
-    if (isTemu) {
-      noProductDiv.style.display = 'none';
-
-      // Ask content script for data to preview
-      chrome.tabs.sendMessage(tab.id, { action: 'scrape' }, (response) => {
-        if (chrome.runtime.lastError) {
-          previewImageDiv.textContent = 'Reload the page if this is a TEMU product page.';
-          console.error('[DogJams] Content script error:', chrome.runtime.lastError);
-          return;
-        }
-        if (response?.success) {
-          currentProduct = response.data;
-          renderForm(currentProduct);
-          sendBtn.style.display = 'inline-block';
-        } else {
-          previewImageDiv.textContent = response?.error || 'Could not read product data.';
-          console.error('[DogJams] Scraping error:', response?.error);
-        }
-      });
-    } else {
+    if (!isTemu) {
       sendBtn.style.display = 'none';
       aiWriteBtn.style.display = 'none';
       noProductDiv.style.display = 'block';
       previewImageDiv.textContent = '';
+      return;
     }
+
+    noProductDiv.style.display = 'none';
+
+    // Scraping happens in the content script — the popup cannot read the page DOM.
+    chrome.tabs.sendMessage(tab.id, { action: 'scrape' }, (response) => {
+      if (chrome.runtime.lastError) {
+        previewImageDiv.textContent = 'Reload the page if this is a TEMU product page.';
+        console.error('[DogJams] Content script error:', chrome.runtime.lastError);
+        return;
+      }
+
+      if (response?.success) {
+        currentProduct = response.data;
+        renderForm(currentProduct);
+        sendBtn.style.display = 'inline-block';
+      } else {
+        previewImageDiv.textContent = response?.error || 'Could not read product data.';
+        console.error('[DogJams] Scraping error:', response?.error);
+      }
+    });
   });
 
   sendBtn.addEventListener('click', async () => {
-    if (!currentProduct) { showStatus('No product data to send. Open a TEMU product page and try again.', 'error'); return; }
+    if (!currentProduct) {
+      showStatus('No product data to send. Open a TEMU product page and try again.', 'error');
+      return;
+    }
 
-    const editedProduct = {
+    await sendToEndpoint({
       ...currentProduct,
       title: editTitle.value.trim() || currentProduct.title,
-      price: parseFloat(editPrice.value) || 24.99,
+      price: parseFloat(editPrice.value) || currentProduct.price,
       description: editDescription.value.trim(),
-    };
-
-    await sendToEndpoint(editedProduct);
+    });
   });
 
   aiWriteBtn.addEventListener('click', async () => {
     const title = editTitle.value.trim();
     const description = editDescription.value.trim();
 
-    if (!title) { showStatus('Enter a title before using Write with AI.', 'error'); return; }
+    if (!title) {
+      showStatus('Enter a title before using Write with AI.', 'error');
+      return;
+    }
 
     aiWriteBtn.disabled = true;
     aiWriteBtn.textContent = 'Writing...';
     showStatus('');
 
     try {
-      const newDesc = await generateAiDescriptionOpenAI(title, description);
-      editDescription.value = newDesc;
+      editDescription.value = await generateAiDescription(title, description);
       showStatus('Description updated!', 'success');
     } catch (err) {
       showStatus('AI request failed: ' + err.message, 'error');
@@ -185,13 +167,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function renderForm(data) {
-    const img = data.image_urls?.[0]
-      ? `<img src=\"${escapeHtml(data.image_urls[0])}\" alt=\"\" style=\"max-width:100%;max-height:120px;border-radius:6px;\">`
+    previewImageDiv.innerHTML = data.image_urls?.[0]
+      ? `<img src="${escapeHtml(data.image_urls[0])}" alt="" style="max-width:100%;max-height:120px;border-radius:6px;">`
       : '';
-    previewImageDiv.innerHTML = img;
 
     editTitle.value = data.title || '';
-    editPrice.value = (data.price || 24.99).toFixed(2);
+    editPrice.value = Number(data.price || 0).toFixed(2);
     editDescription.value = data.description || '';
     aiWriteBtn.style.display = 'inline-block';
   }
@@ -206,53 +187,43 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function sendToEndpoint(productData) {
-     sendBtn.disabled = true;
-     const originalText = sendBtn.textContent;
-     sendBtn.textContent = 'Sending...';
-     showStatus('Sending to DogJams...', 'loading');
+    sendBtn.disabled = true;
+    const originalText = sendBtn.textContent;
+    sendBtn.textContent = 'Sending...';
+    showStatus('Sending to DogJams...', 'loading');
 
-     console.log('[DogJams] Attempting to send product data:', productData);
-     console.log('[DogJams] Using endpoint:', getEndpoint());
+    try {
+      const response = await fetch(getEndpoint(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(productData),
+      });
 
-     try {
-       const response = await fetch(getEndpoint(), {
-         method: 'POST',
-         headers: { 'Content-Type': 'application/json' },
-         body: JSON.stringify(productData),
-       });
- 
-       console.log('[DogJams] API Response Status:', response.status);
-       console.log('[DogJams] API Response Headers:', response.headers);
- 
-       const contentType = response.headers.get('content-type') || '';
-       let result = {};
-       try {
-         if (contentType.includes('application/json')) {
-           result = await response.json();
-         } else {
-           result = { error: await response.text() };
-         }
-       } catch (parseErr) {
-         result = { error: `Non-JSON response (status ${response.status})` };
-       }
-       console.log('[DogJams] API Response Body:', result);
- 
-       if (response.status === 409) {
-         showStatus('This product is already in your catalog.', 'error');
-       } else if (response.ok) {
-         showStatus('Product added to DogJams!', 'success');
-       } else {
-         showStatus(`Error: ${result.error || 'Failed to send product'}`, 'error');
-       }
-     } catch (err) {
-       console.error('[DogJams] Network error:', err);
-       showStatus('Network error. Is the API server running? Check the console for details.', 'error');
-       console.error('[DogJams] Failed to send to endpoint:', getEndpoint(), err);
-     } finally {
-       sendBtn.disabled = false;
-       sendBtn.textContent = originalText;
-     }
-   }
+      const contentType = response.headers.get('content-type') || '';
+      let result = {};
+      try {
+        result = contentType.includes('application/json')
+          ? await response.json()
+          : { error: await response.text() };
+      } catch {
+        result = { error: `Non-JSON response (status ${response.status})` };
+      }
+
+      if (response.status === 409) {
+        showStatus('This product is already in your catalog.', 'error');
+      } else if (response.ok) {
+        showStatus('Product added to DogJams!', 'success');
+      } else {
+        showStatus(`Error: ${result.error || 'Failed to send product'}`, 'error');
+      }
+    } catch (err) {
+      console.error('[DogJams] Network error:', err);
+      showStatus('Network error. Is the API reachable and permitted for this host?', 'error');
+    } finally {
+      sendBtn.disabled = false;
+      sendBtn.textContent = originalText;
+    }
+  }
 });
 
 function escapeHtml(str) {

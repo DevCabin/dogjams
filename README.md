@@ -1,65 +1,181 @@
 # DogJams
 
-## Overview
+DogJams is a small e-commerce storefront for dog costumes **and** the tooling that fills its
+catalog. Products are sourced from TEMU listings by a Chrome extension, edited by hand in the
+extension popup (optionally with AI-written sales copy), and committed straight into the site's
+catalog JSON — which triggers a redeploy, so the shop updates without a database or admin panel.
 
-DogJams is a Chrome extension that allows users to scrape product data from Temu and send it to your own e-commerce backend. It's designed for easy integration with platforms like Shopify or WooCommerce.
+In other words: there is **no CMS, no database and no accounts**. The catalog is
+[`src/data/products.json`](src/data/products.json), the cart lives in `localStorage`, and every
+product change ends up as a Git commit.
 
-## Features
-
-- **Product Scraping**: Extract product details directly from Temu.
-- **Custom API Endpoint**: Send the scraped data to your custom endpoint.
-- **AI-Generated Descriptions**: Use the integrated OpenAI API to generate product descriptions.
-
-## Setup
-
-1. Install the Chrome extension.
-2. Set your custom API endpoint in the extension.
-3. Enter your OpenAI API key in the extension.
-
-## Development
-
-This project was bootstrapped with [Vite](https://vitejs.dev/).
-
-### Project Structure
+## How the pieces fit together
 
 ```
-├── public/
-│   └── favicon.svg         # Brand favicon
+TEMU product page
+  │  content.js (scrapes JSON-LD → OpenGraph → CSS selectors)
+  ▼
+Chrome extension popup  ── POST /api/product ──►  api/product.js (Vercel function)
+  │  title / price / description edits                 │  dedupe by product_url
+  │  "Write with AI" ── POST /api/ai-description ──►   │  normalize + slug
+  ▼                                                   ▼
+Stripe Checkout  ◄── POST /api/checkout          GitHub commit to
+(from the cart)      (prices come from the          src/data/products.json
+                      catalog, not the browser)            │
+                                                           ▼
+                                    Vercel rebuild → storefront shows the product
+```
+
+The same API also runs locally through `api-server.js` (Express) so you can develop the storefront,
+the extension and the endpoints without deploying anything.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Storefront | React 18 + React Router 7, Vite 5, Tailwind CSS 3 |
+| State | React context + `localStorage` (cart only) |
+| Local API | Express 5 (`api-server.js`) |
+| Production API | Vercel serverless functions in `api/` |
+| Payments | Stripe Checkout Sessions (created server-side) |
+| Copywriting | OpenAI `gpt-4o-mini` via `lib/openai.js` |
+| Ingestion | Chrome MV3 extension (`content.js`, `popup.js`) and a Playwright scraper |
+| Catalog | A JSON file in the repo |
+
+## Quick start
+
+Requires Node 18+ (Node 20+ recommended).
+
+```bash
+npm ci                 # install from the lockfile
+cp .env.example .env   # optional: add STRIPE_SECRET_KEY / OPENAI_API_KEY
+
+npm run api            # terminal 1 — Express API on http://localhost:8000
+npm run dev            # terminal 2 — storefront on http://localhost:5173
+```
+
+`npm run dev` proxies `/api/*` to port 8000, so cart checkout and AI copy work locally exactly as
+they do in production. Without keys, those two endpoints return a clear `503` and the rest of the
+site works normally.
+
+### Load the Chrome extension
+
+The extension is loaded unpacked; it is not in the Chrome Web Store.
+
+1. `npm run api` (or point the extension at production).
+2. Open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, select this repo
+   folder (the one containing `manifest.json`).
+3. Visit a TEMU product page, click the **DJ** icon, review the preview, then **Send to DogJams**.
+4. The first time you save a custom API endpoint, Chrome asks for permission to contact that host.
+   Production (`dogjams.com`) and `localhost:8000` are pre-approved in `manifest.json`.
+
+### Scrape search results instead
+
+```bash
+npx playwright install chromium
+npm run scrape        # merges new listings into src/data/products.json
+```
+
+## Environment variables
+
+Copy [`.env.example`](.env.example) to `.env`. Anything prefixed `VITE_` is shipped to the browser,
+so **never** put a secret there.
+
+| Name | Used by | Purpose |
+|---|---|---|
+| `VITE_CHECKOUT_ENDPOINT` | storefront | Cart POST target, defaults to `/api/checkout` |
+| `STRIPE_SECRET_KEY` | `api/checkout.js`, `api-server.js` | Creates Stripe Checkout Sessions |
+| `OPENAI_API_KEY` | `api/ai-description.js`, `api-server.js` | Writes product sales copy |
+| `GITHUB_TOKEN` | `api/product.js` | Fine-grained token with **Contents: Read & write**; required in production |
+| `GITHUB_OWNER` / `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_PATH` | `api/product.js` | Override the commit target (defaults to this repo and `main`) |
+| `APP_ORIGIN` | `lib/checkout.js` | Public origin for Stripe redirects; falls back to the request `Origin` |
+
+## The catalog
+
+Each entry in `src/data/products.json` is imported directly by the storefront:
+
+```json
+{
+  "id": "dj-1795628029905-6341",
+  "slug": "guitar-playing-dog-guitar-shaped-costume",
+  "title": "Guitar Playing Dog Costume",
+  "price": 24.99,
+  "description": "One or two playful paragraphs…",
+  "image_urls": ["https://img.kwcdn.com/…"],
+  "video_url": "",
+  "product_url": "https://www.temu.com/…"
+}
+```
+
+* `slug` drives `/products/:slug` and is generated from the title with TEMU branding stripped
+  (` - Temu` suffixes, the word "Temu", en/em dashes). Collisions get `-2`, `-3`, … appended.
+* `product_url` is the dedupe key: the same TEMU listing can only be added once.
+* `price` is a number; anything scraped as text is normalized to two decimals.
+* Images are hotlinked from TEMU's CDN rather than copied, so they can disappear upstream.
+
+### Three ways to add a product
+
+1. **Extension (normal path):** scrape → edit → Send. In production this commits the JSON and
+   triggers a rebuild.
+2. **API by hand:** `curl -X POST localhost:8000/api/product -H 'Content-Type: application/json' -d '{…}'`
+   (see [DEVELOPERS.md](DEVELOPERS.md#api-reference)).
+3. **Edit the JSON:** fine for fixes to copy or prices; keep `slug` stable so existing links work.
+
+## Deployment (Vercel)
+
+1. Import the repo into Vercel. Framework preset: **Vite**; build `npm run build`; output `dist`.
+2. Add `STRIPE_SECRET_KEY`, `OPENAI_API_KEY` and `GITHUB_TOKEN` as environment variables.
+   `GITHUB_TOKEN` is not optional — Vercel's filesystem is per-invocation, so `/api/product`
+   refuses to accept products it cannot commit.
+3. `vercel.json` rewrites non-`/api` routes to `index.html` for React Router.
+4. Stripe redirects land on `/?checkout=success` or `/?checkout=cancelled`.
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Vite dev server with React Fast Refresh, `/api` proxied to :8000 |
+| `npm run build` | Production build into `dist/` |
+| `npm run preview` | Serve the built app locally |
+| `npm run api` | Express API on :8000 (products, AI copy, checkout) |
+| `npm run scrape` | Playwright scraper that merges TEMU search results into the catalog |
+
+## Project structure
+
+```
+├── api/                     Vercel functions: product, ai-description, checkout
+├── lib/                     Shared server logic: catalog, OpenAI, Stripe
 ├── src/
-│   ├── components/
-│   │   └── ProductCard.jsx # Card component for product display
-│   ├── App.jsx             # Main App component
-│   ├── main.jsx          # Entry point for the React app
-│   └── index.css         # Global styles
-├── tailwind.config.js      # Tailwind CSS configuration
-├── index.html            # Main HTML file
-├── package.json          # Dependencies and scripts
-└── README.md             # This file
+│   ├── components/          ProductGrid, ProductCard, ProductDetail, CartDrawer
+│   ├── context/             CartContext (localStorage-backed cart)
+│   ├── data/products.json   The catalog
+│   ├── utils/slugify.js     Client-side slug helper (mirrors lib/catalog.js)
+│   ├── main.jsx             Routes
+│   └── index.css            Tailwind entry point
+├── api-server.js            Local Express API used by `npm run api`
+├── scrape-temu.js           Playwright search scraper
+├── content.js / popup.js    Chrome extension (scraper + UI)
+├── manifest.json            MV3 manifest for the extension
+├── DEVELOPERS.md            Guided tour of the code
+└── vercel.json              SPA rewrites
 ```
 
-### CSS & Styling
+## Known limitations
 
-- **Fonts**: Uses Google Font `Poppins`.
-- **Colors**: 
-  - Primary: `#d4a574` (tan)
-  - Muted: `#f0f4f8` (soft background)
-  - Accent: `#d4a574` (tan)
-- **Body Background**: `#f0f4f8` for a soft, muted feel.
+* **Not multi-tenant and not authenticated.** `POST /api/product` is unauthenticated with `*` CORS;
+  treat the write endpoints as internal tools. Anyone who finds them can submit products.
+* **Products appear only after a rebuild**, because the catalog is bundled at build time.
+* **Stripe checkout has no order persistence or webhook** — payment succeeds, but there is no order
+  record, email or fulfilment hook yet.
+* **Images and prices belong to TEMU listings.** Confirm licensing and re-check prices before
+  selling; several catalog prices are still the extension's 24.99 default.
+* **The scraper is best-effort.** TEMU changes markup and blocks automation; the extension is the
+  more reliable path.
+* **Cards do not gate on stock**, and the catalog has no variants, sizes or shipping rules.
 
-### Tailwind Configuration
+## Docs
 
-The project uses Tailwind CSS. The configuration defines custom color palettes and the `Poppins` font family. It's located at `tailwind.config.js`.
-
-### Key Files
-
-- `popup.js`: Manages the UI and API communication.
-- `ProductCard.jsx`: Renders product cards with hover effects.
-- `App.jsx`: Main application layout.
-
-### Notes
-
-- The extension requires the `storage` permission in `manifest.json`.
-- The AI description generation uses the OpenAI API.
+* [DEVELOPERS.md](DEVELOPERS.md) — file-by-file walkthrough, API reference, debugging playbook.
 
 ## License
 

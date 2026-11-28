@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Build output (Vite)
+dist/
+
+# Environment files — never commit keys
+.env
+.env.local
+.env.*.local
+
+# Logs and OS noise
+*.log
+.DS_Store

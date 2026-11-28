@@ -1,48 +1,41 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useCart } from '../context/CartContext';
 import { Link } from 'react-router-dom';
-import { loadStripe } from '@stripe/stripe-js';
 import { getProductSlug } from '../utils/slugify';
 
-const FALLBACK_IMG = 'data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"400\" viewBox=\"0 0 400 400\"%3E%3Crect width=\"400\" height=\"400\" fill=\"%23f3f4f6\"/%3E%3Ctext x=\"50%25\" y=\"50%25\" dominant-baseline=\"middle\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"18\" fill=\"%239ca3af\"%3ENo Image%3C/text%3E%3C/svg%3E';
+const FALLBACK_IMG = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400"%3E%3Crect width="400" height="400" fill="%23f3f4f6"/%3E%3Ctext x="50%25" y="50%25" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="18" fill="%239ca3af"%3ENo Image%3C/text%3E%3C/svg%3E';
 
-const STRIPE_PUBLIC_KEY = import.meta.env.VITE_STRIPE_PUBLIC_KEY || '';
 const CHECKOUT_ENDPOINT = import.meta.env.VITE_CHECKOUT_ENDPOINT || '/api/checkout';
 
 const CartDrawer = () => {
   const { items, isOpen, setIsOpen, removeItem, updateQuantity, totalItems, totalPrice, clearCart } = useCart();
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
 
   const handleCheckout = async () => {
-    if (!STRIPE_PUBLIC_KEY) {
-      alert('Stripe is not configured.');
-      return;
-    }
+    setCheckoutError('');
+    setIsCheckingOut(true);
 
     try {
-      const stripe = await loadStripe(STRIPE_PUBLIC_KEY);
+      // Only ids and quantities are sent — the server prices the order from the catalog.
       const response = await fetch(CHECKOUT_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          items: items.map(item => ({
-            id: item.id,
-            title: item.title,
-            price: item.price,
-            quantity: item.quantity,
-            image_url: item.image_urls?.[0] || '',
-          })),
+          items: items.map(item => ({ id: item.id, quantity: item.quantity })),
         }),
       });
 
-      if (!response.ok) {
-        throw new Error('Checkout session failed');
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.url) {
+        throw new Error(data.error || 'Checkout session failed');
       }
 
-      const { sessionId } = await response.json();
-      await stripe.redirectToCheckout({ sessionId });
+      window.location.href = data.url;
     } catch (err) {
       console.error('Checkout error:', err);
-      alert('Checkout failed.');
+      setCheckoutError(err.message || 'Checkout failed. Please try again.');
+      setIsCheckingOut(false);
     }
   };
 
@@ -151,11 +144,17 @@ const CartDrawer = () => {
                 <span className="text-gray-500 font-medium">Subtotal</span>
                 <span className="text-2xl font-black text-gray-900">${totalPrice.toFixed(2)}</span>
               </div>
+              {checkoutError && (
+                <p className="text-sm font-medium text-red-600" role="alert">
+                  {checkoutError}
+                </p>
+              )}
               <button
                 onClick={handleCheckout}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-2xl shadow-lg shadow-indigo-100 transition-all active:scale-95"
+                disabled={isCheckingOut}
+                className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed text-white font-bold py-4 rounded-2xl shadow-lg shadow-indigo-100 transition-all active:scale-95"
               >
-                Checkout with Stripe
+                {isCheckingOut ? 'Redirecting…' : 'Checkout with Stripe'}
               </button>
               <button
                 onClick={clearCart}

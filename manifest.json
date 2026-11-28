@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DogJams Product Scraper",
-  "version": "1.1",
+  "version": "1.2",
   "description": "Scrape product information from TEMU and send it to your DogJams site",
   "icons": {
     "16": "icon16.png",
@@ -27,5 +27,9 @@
     "https://dogjams.com/*",
     "https://*.dogjams.com/*",
     "http://localhost:8000/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*"
   ]
 }

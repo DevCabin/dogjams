@@ -212,17 +212,17 @@
 
   // Listen for messages from popup
   chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-    if (request.action === 'scrape') {
-      if (!isProductPage()) {
-        sendResponse({
-          success: false,
-          error: 'Not a TEMU product page. Navigate to a product page and try again.',
-        });
-        return true;
-      }
-      const data = scrapeProduct();
-      sendResponse({ success: true, data });
+    if (request.action !== 'scrape') return false;
+
+    if (!isProductPage()) {
+      sendResponse({
+        success: false,
+        error: 'Not a TEMU product page. Navigate to a product page and try again.',
+      });
+      return true;
     }
+
+    sendResponse({ success: true, data: scrapeProduct() });
     return true;
   });
 
