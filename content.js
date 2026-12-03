@@ -11,26 +11,46 @@
   }
 
   function isProductPage() {
-    const host = window.location.hostname;
-    const path = window.location.pathname;
-    return host.includes('temu.com') &&
-      (path.includes('/product/') || path.includes('/p/') || path.includes('/goods/') || path.includes('/item/') || path.includes('.html'));
+    const { hostname, pathname } = window.location;
+    return hostname === 'www.temu.com' &&
+      (/\/g-\d+\.html$/i.test(pathname) || /-g-\d+\.html$/i.test(pathname) ||
+       /\/(?:product|p|goods|item)\//i.test(pathname));
+  }
+
+  function productKey(value) {
+    try {
+      const url = new URL(value, window.location.href);
+      if (!['www.temu.com', 'temu.com'].includes(url.hostname)) return null;
+      const id = url.pathname.match(/(?:^|[-/])g-(\d+)\.html$/i)?.[1] ||
+        url.searchParams.get('goods_id') || url.searchParams.get('goodsId');
+      return id ? 'goods:' + id : url.pathname.replace(/\/$/, '').toLowerCase();
+    } catch { return null; }
   }
 
   function getJsonLdProduct() {
-    try {
-      const scripts = document.querySelectorAll('script[type="application/ld+json"]');
-      for (const script of scripts) {
-        const data = JSON.parse(script.textContent);
-        const products = Array.isArray(data) ? data : [data];
-        for (const item of products) {
-          if (item['@type'] === 'Product' || (Array.isArray(item['@type']) && item['@type'].includes('Product'))) {
-            return item;
-          }
-        }
-      }
-    } catch (e) {
-      log('JSON-LD parse error', e);
+    const products = [];
+    const visit = (value) => {
+      if (Array.isArray(value)) { value.forEach(visit); return; }
+      if (!value || typeof value !== 'object') return;
+      if ([].concat(value['@type'] || []).some(type => /(?:^|\/)Product$/.test(type))) products.push(value);
+      visit(value['@graph']);
+      visit(value.mainEntity);
+    };
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try { visit(JSON.parse(script.textContent)); }
+      catch (e) { log('JSON-LD parse error', e); }
+    }
+
+    const currentKey = productKey(window.location.href);
+    const matches = products.filter(p => [p.url, p.offers?.url, p.mainEntityOfPage?.['@id']]
+      .some(url => typeof url === 'string' && productKey(url) === currentKey));
+    if (matches.length) return matches[0];
+    // A lone Product without an explicit link can describe this page. Do not
+    // guess when there are several or when the one Product links elsewhere.
+    if (products.length === 1) {
+      const p = products[0];
+      const links = [p.url, p.offers?.url, p.mainEntityOfPage?.['@id']].filter(x => typeof x === 'string');
+      if (!links.length) return p;
     }
     return null;
   }
@@ -51,105 +71,72 @@
     return '';
   }
 
-  function isValidImageUrl(url) {
-    return url && typeof url === 'string' && url.startsWith('http');
-  }
-
-  // TEMU serves the product gallery, tag icons, cart badges and 48px thumbnails
-  // from the same CDN, so a bare "img[src*=cdn]" sweep returns the furniture too.
-  // Same rule lives in lib/catalog.js — change both.
-  function isProductImage(url) {
-    if (!isValidImageUrl(url)) return false;
-    if (/supplier-public-tag|material-put|upload_aimg\/(cart|my|banner|goods-tag)/i.test(url)) return false;
-    const width = url.match(/\/w\/(\d+)\//);
-    if (width && Number(width[1]) < 200) return false;
-    return true;
-  }
-
-  // The same photo at another size is the same photo; the query is only sizing.
-  function imageKey(url) {
-    return url.split('?')[0];
-  }
-
-  function pushImage(list, url) {
-    if (!isProductImage(url)) return;
-    const key = imageKey(url);
-    if (list.some((existing) => imageKey(existing) === key)) return;
-    list.push(url);
-  }
-
-  // On a product page the gallery is the <ol> of thumbnail <li>s — usually the
-  // second one, but pick whichever holds the most thumbnails if TEMU moves it.
-  function getGalleryList() {
-    const candidates = Array.from(document.querySelectorAll('ol')).filter(
-      (list) => list.querySelectorAll('li img').length >= 2
-    );
-    if (candidates.length === 0) return null;
-
-    const second = document.querySelector('ol:nth-of-type(2)');
-    if (second && candidates.includes(second)) return second;
-
-    return candidates.sort(
-      (a, b) => b.querySelectorAll('li img').length - a.querySelectorAll('li img').length
-    )[0];
-  }
-
-  function getTemuGalleryImages() {
-    const found = [];
+  // Current Temu product photos live under img.kwcdn.com/product/.
+  // Other paths on the broader CDN hold badges, promotions and page furniture.
+  function productPhoto(value, thumbnail = false) {
+    if (typeof value !== 'string' || !value.trim()) return null;
     try {
-      const gallery = getGalleryList();
-      if (!gallery) return found;
-      for (const item of gallery.querySelectorAll('li')) {
-        const img = item.querySelector('img');
-        pushImage(found, img ? (img.src || img.dataset.src) : null);
-      }
-    } catch (e) {
-      log('Temu gallery selector error', e);
-    }
-    return found;
+      const url = new URL(value.trim(), window.location.href);
+      if (url.protocol !== 'https:' || url.hostname !== 'img.kwcdn.com' ||
+          url.port || url.username || url.password || !url.pathname.startsWith('/product/')) return null;
+      const width = Number(url.pathname.match(/\/w\/(\d+)\//)?.[1] || url.searchParams.get('width'));
+      if (!thumbnail && width > 0 && width < 200) return null;
+      url.hash = '';
+      return url.href;
+    } catch { return null; }
   }
 
-  function getImages() {
+  function imageKey(url) {
+    return new URL(url).pathname.replace(/\/w\/\d+(?=\/|$)/g, '').toLowerCase();
+  }
+
+  function getImages(product) {
     const images = [];
+    const keys = new Set();
+    const append = (value) => {
+      const url = productPhoto(value);
+      if (!url || keys.has(imageKey(url))) return;
+      images.push(url);
+      keys.add(imageKey(url));
+    };
 
-    // 1. Every thumbnail in the TEMU gallery — the real product photos, in order.
-    getTemuGalleryImages().forEach((url) => pushImage(images, url));
+    for (const image of [].concat(product?.image || [])) {
+      append(typeof image === 'string' ? image : image?.contentUrl || image?.url);
+    }
 
-    // 2. JSON-LD images
-    const jsonLd = getJsonLdProduct();
-    const jsonLdImages = jsonLd?.image ? [].concat(jsonLd.image) : [];
-    jsonLdImages.forEach((url) => pushImage(images, url));
+    // Use OG only as a fallback, or as a matching confirmation, never as an
+    // extra picture when the Product metadata already has different photos.
+    const socialHero = productPhoto(getMetaContent('meta[property="og:image"]'));
+    if (!images.length) append(socialHero);
 
-    // 3. OpenGraph
-    pushImage(images, getMetaContent('meta[property="og:image"]'));
-
-    // TEMU-specific image selectors
-    const selectors = [
-      'img[class*="main" i]',
-      'img[class*="product" i]',
-      'img[class*="gallery" i]',
-      '[data-testid*="image"] img',
-      '.product-detail img',
-      'img[src*="cdn"]', // TEMU CDN images
-    ];
-
-    for (const sel of selectors) {
-      for (const el of document.querySelectorAll(sel)) {
-        pushImage(images, el.src || el.dataset.src);
+    // DOM pickup is additive only when an explicitly marked gallery contains
+    // an already trusted image from this exact product. No page-wide scan.
+    if (keys.size) {
+      const gallerySelectors = [
+        '[data-testid*="gallery" i]', '[data-testid*="thumbnail" i]',
+        '[aria-label*="gallery" i]', '[aria-label*="product thumbnail" i]',
+        '[class*="product-gallery" i]', '[id*="product-gallery" i]',
+      ].join(',');
+      const excluded = '[data-testid*="recommend" i],[class*="recommend" i],[id*="recommend" i],'
+        + '[aria-label*="related product" i],[class*="similar-product" i]';
+      const candidates = Array.from(document.querySelectorAll(gallerySelectors)).filter(el => !el.closest(excluded));
+      const anchored = candidates.map(el => {
+        const source = Array.from(el.querySelectorAll('img')).filter(img => !img.closest(excluded)).map(img =>
+          [img.getAttribute('data-zoom-src'), img.getAttribute('data-src'), img.currentSrc, img.getAttribute('src')]);
+        const belongs = source.some(variants => variants.some(url => {
+          const photo = productPhoto(url, true);
+          return photo && keys.has(imageKey(photo));
+        }));
+        return { source, belongs };
+      }).filter(x => x.belongs).sort((a,b) => a.source.length - b.source.length)[0];
+      if (anchored && anchored.source.length <= 30) {
+        for (const variants of anchored.source) {
+          const best = variants.find(value => productPhoto(value));
+          append(best);
+        }
       }
     }
 
-    // Fallback: largest visible image
-    if (images.length === 0) {
-      const allImgs = Array.from(document.querySelectorAll('img'));
-      const visible = allImgs.filter(img => img.naturalWidth > 200 && img.naturalHeight > 200);
-      if (visible.length > 0) {
-        visible.sort((a, b) => (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight));
-        pushImage(images, visible[0].src);
-      }
-    }
-
-    // pushImage has already de-duped and rejected icons; this only caps the list.
     return images.slice(0, MAX_IMAGES);
   }
 
@@ -210,7 +197,7 @@
     }
 
     // Images
-    const imageUrls = getImages();
+    const imageUrls = getImages(jsonLd);
 
     return {
       title: title || 'Unknown Product',

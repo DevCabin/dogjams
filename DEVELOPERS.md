@@ -189,12 +189,13 @@ Flow: the popup cannot read the page, so it asks the content script.
 
 1. `manifest.json` injects `content.js` into `https://www.temu.com/*` at `document_idle`.
 2. Popup queries the active tab and calls `chrome.tabs.sendMessage(tab.id, { action: 'scrape' })`.
-3. `content.js` answers with `{ success, data }`, scraping in this order: JSON-LD `Product` →
-   OpenGraph meta → CSS selector fallbacks. Images come from **every** thumbnail in the TEMU
-   gallery `<ol>` (the second one, or whichever holds the most thumbnails if TEMU moves it), then
-   JSON-LD, OG and CDN selectors. `pushImage` de-dupes by path and drops tag icons, cart assets
-   and renders narrower than 200 px before the list is capped at 10. Price parsing strips
-   currency formatting.
+3. `content.js` selects the current Temu `Product` record by its product URL
+   or goods ID. For photos, it uses the Product image fields and falls back to
+   the page’s Open Graph image if necessary. Additional images must come from
+   a marked gallery that contains one of those photos. Temu promotion and
+   recommendation sections, page-wide image scans, duplicate sizes, and
+   non-product CDN paths are excluded. If there is no confirmed photo, the
+   popup asks you to reload the gallery rather than guessing.
 4. Popup pre-fills title, price and description for editing.
 5. **Write with AI** POSTs `{ title, description }` to `/api/ai-description`, derived from the
    configured product endpoint (`/api/product` → `/api/ai-description`). No OpenAI key in the
@@ -274,7 +275,7 @@ Settled decisions, so you do not have to rediscover them:
 
 | Constraint | Value | Why |
 |---|---|---|
-| Images per product | 10 | Every gallery thumbnail is collected, then de-duped, junk-filtered and capped in both `content.js` and `normalizeProduct`. Stripe only displays the first one. |
+| Images per product | 10 | Only confirmed product images are collected and capped in `content.js`; `normalizeProduct` also caps and filters the incoming list. Stripe only displays the first one. |
 | Request body | 1 MB Express / 256 kB Vercel | Products are text plus image URLs, never file uploads. |
 | Catalog storage | `src/data/products.json` | It ships as a static bundle, so a database would add a runtime dependency for zero visible benefit. Revisit when orders, stock or variants need persisting. |
 | Catalog freshness | live in dev, rebuilt in prod | `useCatalog` polls the local API; production reads whatever the last deploy bundled. |
@@ -326,3 +327,5 @@ route-scoped rate limiter for stronger enforcement across instances.
 For local work, use a different password from production and generate a
 local signing key with Node's `crypto.randomBytes(32)`. Keep both values
 in the ignored `.env`. Run `node --test tests/owner-auth.test.cjs`.
+
+Run `node --test tests/product-photos.test.cjs` to verify current-product photos, embedded recommendations, and no-photo fallback.

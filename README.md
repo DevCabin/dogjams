@@ -118,7 +118,8 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 * `product_url` is the dedupe key: the same TEMU listing can only be added once.
 * `price` is a number; anything scraped as text is normalized to two decimals.
 * `image_urls` holds up to 10 gallery photos, hotlinked from TEMU's CDN rather than copied, so they
-  can disappear upstream. Tag icons, cart badges and renders narrower than 200 px are stripped
+  can disappear upstream. The extension trusts current-product metadata and a matching gallery,
+  not page-wide image matches. Tag icons, cart badges and renders narrower than 200 px are stripped
   when a product is saved, and the product page shows the rest as a thumbnail strip.
 
 ### Three ways to add a product

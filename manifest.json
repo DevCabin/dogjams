@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DogJams Product Scraper",
-  "version": "1.3",
+  "version": "1.4",
   "description": "Scrape product information from TEMU and send it to your DogJams site",
   "icons": {
     "16": "icon16.png",

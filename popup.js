@@ -183,7 +183,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (response?.success) {
         currentProduct = response.data;
         renderForm(currentProduct);
-        sendBtn.style.display = 'inline-block';
+        sendBtn.style.display = currentProduct.image_urls?.length ? 'inline-block' : 'none';
       } else {
         previewImageDiv.textContent = response?.error || 'Could not read product data.';
         console.error('[DogJams] Scraping error:', response?.error);
@@ -235,6 +235,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const images = data.image_urls || [];
     // Build nodes instead of treating scraped text and attributes as HTML.
     previewImageDiv.replaceChildren();
+    if (!images.length) previewImageDiv.textContent = 'No confirmed product photos. Try loading the product gallery and reopening the extension.';
     for (const [index, image] of images.slice(0, 10).entries()) {
       try {
         const url = new URL(image);
