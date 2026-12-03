@@ -1,5 +1,5 @@
 // Vercel serverless function: POST /api/ai-description
-// Generates product sales copy with OpenAI. Requires OPENAI_API_KEY.
+// Generates product sales copy with OpenAI. Requires OPENAI_API_KEY or OPENAI_KEY.
 
 const { generateDescription } = require('../lib/openai');
 const { parseBody, send, setCorsHeaders } = require('../lib/http');
