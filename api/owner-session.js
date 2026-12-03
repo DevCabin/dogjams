@@ -7,7 +7,12 @@ module.exports = async (req, res) => {
   if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end(); }
   if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
   const auth = config();
-  if (!auth) return send(res, 503, { error: 'Owner access is not configured.' });
+  if (!auth) {
+    const needsPassword = !process.env.DOGJAMS_OWNER_PASSWORD || process.env.DOGJAMS_OWNER_PASSWORD.length < 16;
+    return send(res, 503, { error: needsPassword
+      ? 'Set a DogJams owner password of at least 16 characters in Vercel, then redeploy.'
+      : 'Owner access is not configured. Check the server signing key and redeploy.' });
+  }
   const retry = takeAttempt(req);
   if (retry) {
     res.setHeader('Retry-After', String(retry));
