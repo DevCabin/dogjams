@@ -11,6 +11,7 @@ const {
   findDuplicate,
 } = require('../lib/catalog');
 const { parseBody, send, setCorsHeaders } = require('../lib/http');
+const { ownerFailure } = require('../lib/owner-auth');
 
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'DevCabin';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'dogjams';
@@ -66,7 +67,8 @@ async function commitProducts(token, products, sha, productTitle) {
 }
 
 module.exports = async (req, res) => {
-  setCorsHeaders(res);
+  setCorsHeaders(res, { authorization: true });
+  res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -77,6 +79,9 @@ module.exports = async (req, res) => {
     send(res, 405, { error: 'Method not allowed' });
     return;
   }
+
+  const denied = ownerFailure(req);
+  if (denied) return send(res, denied.status, { error: denied.error });
 
   const token = process.env.GITHUB_TOKEN;
   if (!token) {

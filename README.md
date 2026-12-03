@@ -50,7 +50,7 @@ Requires Node 18+ (Node 20+ recommended).
 
 ```bash
 npm ci                 # install from the lockfile
-cp .env.example .env   # optional: add STRIPE_SECRET_KEY / OPENAI_API_KEY
+cp .env.example .env   # set local owner credentials; Stripe/OpenAI remain optional
 
 npm run api            # terminal 1 — Express API on http://localhost:8000
 npm run dev            # terminal 2 — storefront on http://localhost:5173
@@ -68,8 +68,12 @@ The extension is loaded unpacked; it is not in the Chrome Web Store.
 2. Open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, select this repo
    folder (the one containing `manifest.json`).
 3. Visit a TEMU product page, click the **DJ** icon, review the preview, then **Send to DogJams**.
-4. The first time you save a custom API endpoint, Chrome asks for permission to contact that host.
-   Production (`dogjams.com`) and `localhost:8000` are pre-approved in `manifest.json`.
+4. Enter your owner password in the popup, then unlock. The extension holds only an
+   8-hour session pass in Chrome memory. It reuses that pass when you reopen the popup
+   until expiry, **Lock DogJams**, an endpoint change, or a browser restart.
+5. The supported endpoints are `https://dogjams.com/api/product` and your local loopback API
+   (`http://localhost:8000/api/product` by default). Preview credentials never need to be used
+   with an arbitrary host.
 
 ### Scrape search results instead
 
@@ -121,7 +125,7 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 
 1. **Extension (normal path):** scrape → edit → Send. In production this commits the JSON and
    triggers a rebuild.
-2. **API by hand:** `curl -X POST localhost:8000/api/product -H 'Content-Type: application/json' -d '{…}'`
+2. **API by hand:** obtain an owner session from the local unlock route, then send its bearer token with the product request
    (see [DEVELOPERS.md](DEVELOPERS.md#api-reference)).
 3. **Edit the JSON:** fine for fixes to copy or prices; keep `slug` stable so existing links work.
 
@@ -129,6 +133,9 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 
 1. Import the repo into Vercel. Framework preset: **Vite**; build `npm run build`; output `dist`.
 2. Add `STRIPE_SECRET_KEY`, `OPENAI_API_KEY` and `GITHUB_TOKEN` as environment variables.
+   Set `DOGJAMS_OWNER_PASSWORD` (a unique passphrase of 16+ characters) and
+   `DOGJAMS_SESSION_SECRET` (32 random bytes encoded as 64 hex characters) as sensitive
+   variables. Missing or invalid auth configuration locks imports and AI copy without affecting checkout.
    `GITHUB_TOKEN` is not optional — Vercel's filesystem is per-invocation, so `/api/product`
    refuses to accept products it cannot commit.
 3. `vercel.json` rewrites non-`/api` routes to `index.html` for React Router.
@@ -169,8 +176,9 @@ Each entry in `src/data/products.json` is imported directly by the storefront:
 
 ## Known limitations
 
-* **Not multi-tenant and not authenticated.** `POST /api/product` is unauthenticated with `*` CORS;
-  treat the write endpoints as internal tools. Anyone who finds them can submit products.
+* **Single owner.** Imports and AI copy require an owner session. Buyers do not authenticate.
+  The unlock endpoint has a per-instance rate-limit backstop; a project-level limit can also
+  be enabled in Vercel for stronger cross-instance enforcement.
 * **In production, products appear only after a rebuild**, because the catalog is bundled at
   build time. Locally the dashboard polls `GET /api/products` every 15 seconds, so scraped
   products appear without restarting anything.

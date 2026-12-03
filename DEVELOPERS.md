@@ -300,3 +300,29 @@ Settled decisions, so you do not have to rediscover them:
 * **Scraping a new field** → `content.js` (extraction) and `lib/catalog.js` (persistence).
 * **Different TEMU search** → `TEMU_SEARCH_URL` env var for the scraper.
 * **Styling** → Tailwind classes in components; theme in `tailwind.config.js`.
+
+
+## Owner unlock and the editing APIs
+
+Start at `popup.html`. The password form in `popup.js` posts the passphrase to
+`/api/owner-session` over HTTPS in production. There are no credentials in the
+manifest or deployed storefront. The server checks its sensitive environment
+variables in `lib/owner-auth.js` and signs a random, 8-hour session. Only that
+pass is held in `chrome.storage.session`, scoped to the selected DogJams
+endpoint. The popup does not forward credentials to arbitrary hosts or follow
+redirects. Closing the popup keeps a valid session; **Lock** clears this
+browser's copy. Rotating the password or signing key invalidates all passes
+on the new deployment. A pass already issued remains valid on the server until
+expiry or a key/password rotation; local Lock is not per-pass server revocation.
+
+Both `api/product.js` and `api/ai-description.js` validate the bearer
+token before reading the request body or touching GitHub or OpenAI.
+`api-server.js` enforces the same checks locally. Checkout and the catalog
+are not owner routes. Missing configuration is fail-closed. Unlock requests are
+limited per peer in each process; this backstop is not shared across Vercel
+instances. Use a strong unique password; optionally layer on Vercel's
+route-scoped rate limiter for stronger enforcement across instances.
+
+For local work, use a different password from production and generate a
+local signing key with Node's `crypto.randomBytes(32)`. Keep both values
+in the ignored `.env`. Run `node --test tests/owner-auth.test.cjs`.

@@ -3,9 +3,11 @@
 
 const { generateDescription } = require('../lib/openai');
 const { parseBody, send, setCorsHeaders } = require('../lib/http');
+const { ownerFailure } = require('../lib/owner-auth');
 
 module.exports = async (req, res) => {
-  setCorsHeaders(res);
+  setCorsHeaders(res, { authorization: true });
+  res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -16,6 +18,9 @@ module.exports = async (req, res) => {
     send(res, 405, { error: 'Method not allowed' });
     return;
   }
+
+  const denied = ownerFailure(req);
+  if (denied) return send(res, denied.status, { error: denied.error });
 
   try {
     const body = await parseBody(req);

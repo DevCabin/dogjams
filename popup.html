@@ -80,6 +80,9 @@
       margin-bottom: 4px;
       display: block;
     }
+    #ownerControls { margin: 12px 0; }
+    #ownerPassword { margin-bottom: 8px; padding: 8px; width: 100%; }
+    #lockButton { background: #334155; }
   </style>
 </head>
 <body>
@@ -89,12 +92,23 @@
   </h2>
   <div class="subtitle">Scrape TEMU products into your catalog</div>
 
-  <label class="label">API Endpoint</label>
+  <label class="label" for="endpoint">API Endpoint</label>
   <div class="endpoint-row">
     <input type="text" id="endpoint" placeholder="http://localhost:8000/api/product">
     <button id="saveEndpoint">Save</button>
   </div>
 
+  <div id="ownerControls">
+    <form id="unlockForm">
+      <label class="label" for="ownerPassword">Owner password</label>
+      <input type="password" id="ownerPassword" autocomplete="current-password" maxlength="256" required>
+      <button id="unlockButton" type="submit" disabled>Unlock DogJams</button>
+    </form>
+    <button id="lockButton" type="button" hidden>Lock DogJams</button>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+
+  <div id="productControls" hidden>
   <label class="label">Preview</label>
   <div id="previewImage" style="text-align:center; margin-bottom:10px;"></div>
 
@@ -108,12 +122,12 @@
   <textarea id="editDescription" rows="4" style="width:100%; margin-bottom:8px; padding:6px; border:1px solid #d1d5db; border-radius:6px; font-size:13px; resize:vertical;"></textarea>
   <button id="aiWriteBtn" type="button" style="display:none; width:100%; margin-bottom:12px; padding:8px; font-size:13px; background:#10b981;">✨ Write with AI</button>
 
-  <div id="status" class="status"></div>
-
   <button id="sendButton" style="display:none;">Send to DogJams</button>
 
   <div id="noProduct" style="display:none;color:#6b7280;font-size:13px;text-align:center;margin-top:12px;">
     Navigate to a TEMU product page to use this extension.
+  </div>
+
   </div>
 
   <script src="popup.js"></script>

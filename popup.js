@@ -4,61 +4,44 @@
 
 const DEFAULT_ENDPOINT = 'https://dogjams.com/api/product';
 
+const SESSION_KEY = 'dogjamsOwnerSession';
+
+function checkedEndpoint(value) {
+  const url = new URL(value);
+  const production = url.origin === 'https://dogjams.com';
+  const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if ((!production && !local) || url.username || url.password || url.search || url.hash ||
+      !/^\/api\/product\/?$/.test(url.pathname)) {
+    throw new Error('Use a DogJams HTTPS endpoint or your local development API.');
+  }
+  return url.origin + '/api/product';
+}
+
 function getEndpoint() {
-  return localStorage.getItem('dogjams_endpoint') || DEFAULT_ENDPOINT;
+  try { return checkedEndpoint(localStorage.getItem('dogjams_endpoint') || DEFAULT_ENDPOINT); }
+  catch { return DEFAULT_ENDPOINT; }
 }
 
-function setEndpoint(url) {
-  localStorage.setItem('dogjams_endpoint', url.replace(/\/$/, ''));
+function urlFor(endpoint, route) {
+  return new URL('/api/' + route, checkedEndpoint(endpoint)).href;
 }
 
-/** /api/product -> /api/ai-description on whichever host is configured. */
-function getAiEndpoint() {
-  try {
-    const url = new URL(getEndpoint());
-    const path = url.pathname.replace(/\/product\/?$/, '/ai-description');
-    url.pathname = path.endsWith('/ai-description') ? path : '/api/ai-description';
-    return url.toString();
-  } catch {
-    return 'https://dogjams.com/api/ai-description';
-  }
-}
-
-/** Custom endpoints need a runtime host permission in Manifest V3. */
-function requestEndpointPermission(url, done) {
-  let origin;
-  try {
-    origin = `${new URL(url).origin}/*`;
-  } catch {
-    done(false, 'Enter a full URL, e.g. https://dogjams.com/api/product');
-    return;
-  }
-
-  // Must be called from the click handler so Chrome still sees a user gesture.
-  chrome.permissions.request({ origins: [origin] }, (granted) => {
-    if (chrome.runtime.lastError) {
-      done(true);
-      return;
-    }
-    done(granted, granted ? '' : `Permission to contact ${origin} was denied.`);
+async function post(url, body, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const response = await fetch(url, {
+    method: 'POST', headers, body: JSON.stringify(body),
+    redirect: 'error', credentials: 'omit', cache: 'no-store',
+    signal: AbortSignal.timeout(25000),
   });
-}
-
-async function generateAiDescription(title, description) {
-  const res = await fetch(getAiEndpoint(), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, description }),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `AI request failed (status ${res.status})`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(response.status === 429 ? 'Too many unlock attempts. Try again later.' :
+      data.error || 'Request failed (' + response.status + ').');
+    error.status = response.status;
+    throw error;
   }
-  if (!data.description) {
-    throw new Error('The AI endpoint returned no description.');
-  }
-  return data.description;
+  return data;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -73,31 +56,111 @@ document.addEventListener('DOMContentLoaded', () => {
   const editDescription = document.getElementById('editDescription');
   const aiWriteBtn = document.getElementById('aiWriteBtn');
 
+  const unlockForm = document.getElementById('unlockForm');
+  const unlockBtn = document.getElementById('unlockButton');
+  const lockBtn = document.getElementById('lockButton');
+  const passwordInput = document.getElementById('ownerPassword');
+  const productControls = document.getElementById('productControls');
+
   let currentProduct = null;
+  let session = null;
+  let expiryTimer;
+  let statusTimer;
+  let unlockInProgress = false;
+  const initialEndpoint = getEndpoint();
 
-  endpointInput.value = getEndpoint();
+  endpointInput.value = initialEndpoint;
 
-  saveEndpointBtn.addEventListener('click', () => {
-    const url = endpointInput.value.trim();
-    if (!url) {
-      showStatus('Please enter a valid endpoint URL', 'error');
-      return;
+  function refreshLock() {
+    clearTimeout(expiryTimer);
+    const active = session?.endpoint === getEndpoint() && session.expiresAt > Date.now();
+    unlockForm.hidden = active;
+    lockBtn.hidden = !active;
+    productControls.hidden = !active;
+    if (active) expiryTimer = setTimeout(() => lock('Session expired. Unlock to continue.').catch(() => {}), session.expiresAt - Date.now());
+  }
+
+  async function lock(message = 'DogJams is locked.') {
+    session = null;
+    refreshLock();
+    await chrome.storage.session.remove(SESSION_KEY);
+    showStatus(message, 'success');
+  }
+
+  async function ownerPost(route, body) {
+    const current = session;
+    if (!current || current.endpoint !== getEndpoint() || current.expiresAt <= Date.now()) {
+      await lock('Session expired. Unlock to continue.');
+      throw new Error('Unlock DogJams to continue.');
     }
+    try {
+      return await post(urlFor(current.endpoint, route), body, current.token);
+    } catch (error) {
+      if (error.status === 401 && session === current) await lock('Session expired. Unlock to continue.');
+      throw error;
+    }
+  }
 
-    requestEndpointPermission(url, (granted, message) => {
-      if (!granted) {
-        showStatus(message || 'Permission denied for that endpoint.', 'error');
-        return;
+  chrome.storage.session.get(SESSION_KEY).then(data => {
+    const saved = data[SESSION_KEY];
+    if (saved?.endpoint === getEndpoint() && typeof saved.token === 'string' && saved.expiresAt > Date.now()) session = saved;
+    refreshLock();
+    unlockBtn.disabled = false;
+    saveEndpointBtn.disabled = false;
+  }).catch(() => showStatus('Could not open Chrome session storage.', 'error'));
+  saveEndpointBtn.disabled = true;
+
+  unlockForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (unlockInProgress || unlockBtn.disabled) return;
+    unlockInProgress = true;
+    unlockBtn.disabled = true;
+    saveEndpointBtn.disabled = true;
+    const endpoint = getEndpoint();
+    let password = passwordInput.value;
+    passwordInput.value = '';
+    try {
+      const request = post(urlFor(endpoint, 'owner-session'), { password });
+      password = '';
+      const data = await request;
+      if (typeof data.token !== 'string' || !Number.isFinite(data.expiresAt) || data.expiresAt <= Date.now()) {
+        throw new Error('Server did not return a valid owner session.');
       }
-      setEndpoint(url);
-      endpointInput.value = getEndpoint();
-      showStatus('Endpoint saved!', 'success');
-    });
+      const next = { token: data.token, expiresAt: data.expiresAt, endpoint };
+      await chrome.storage.session.set({ [SESSION_KEY]: next });
+      session = next;
+      refreshLock();
+      showStatus('DogJams unlocked.', 'success');
+    } catch (err) {
+      showStatus(err.message || 'Could not unlock DogJams.', 'error');
+    } finally {
+      password = '';
+      unlockInProgress = false;
+      unlockBtn.disabled = false;
+      saveEndpointBtn.disabled = false;
+    }
+  });
+
+  lockBtn.addEventListener('click', () => {
+    lock().catch(() => showStatus('Could not clear Chrome session storage. Restart Chrome to lock.', 'error'));
+  });
+
+  saveEndpointBtn.addEventListener('click', async () => {
+    if (unlockInProgress) return;
+    try {
+      const url = checkedEndpoint(endpointInput.value.trim());
+      if (url !== getEndpoint()) await lock('Endpoint changed. Unlock it separately.');
+      else showStatus('Endpoint saved.', 'success');
+      localStorage.setItem('dogjams_endpoint', url);
+      endpointInput.value = url;
+      refreshLock();
+    } catch (err) { showStatus(err.message, 'error'); }
   });
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
-    const isTemu = tab?.url?.includes('temu.com');
+    let isTemu = false;
+    try { isTemu = new URL(tab?.url).origin === 'https://www.temu.com'; } catch {}
 
     if (!isTemu) {
       sendBtn.style.display = 'none';
@@ -156,7 +219,9 @@ document.addEventListener('DOMContentLoaded', () => {
     showStatus('');
 
     try {
-      editDescription.value = await generateAiDescription(title, description);
+      const data = await ownerPost('ai-description', { title, description });
+      if (!data.description) throw new Error('The AI endpoint returned no description.');
+      editDescription.value = data.description;
       showStatus('Description updated!', 'success');
     } catch (err) {
       showStatus('AI request failed: ' + err.message, 'error');
@@ -168,16 +233,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderForm(data) {
     const images = data.image_urls || [];
-    const strip = images
-      .slice(0, 10)
-      .map((url) => `<img src="${escapeHtml(url)}" alt="" style="width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #e5e7eb;">`)
-      .join('');
-
-    previewImageDiv.innerHTML = images.length
-      ? `<img src="${escapeHtml(images[0])}" alt="" style="max-width:100%;max-height:120px;border-radius:6px;">` +
-        `<div style="font-size:11px;color:#6b7280;margin-top:4px;">${images.length} image${images.length === 1 ? '' : 's'} found</div>` +
-        (images.length > 1 ? `<div style="display:flex;gap:4px;overflow-x:auto;margin-top:6px;justify-content:center;">${strip}</div>` : '')
-      : '';
+    // Build nodes instead of treating scraped text and attributes as HTML.
+    previewImageDiv.replaceChildren();
+    for (const [index, image] of images.slice(0, 10).entries()) {
+      try {
+        const url = new URL(image);
+        if (url.protocol !== 'https:') continue;
+        const img = document.createElement('img');
+        img.src = url.href;
+        img.alt = index ? '' : 'Product photo';
+        img.style.cssText = index ? 'width:34px;height:34px;object-fit:cover;' : 'display:block;margin:auto;max-width:100%;max-height:120px;';
+        previewImageDiv.append(img);
+      } catch {}
+    }
 
     editTitle.value = data.title || '';
     editPrice.value = Number(data.price || 0).toFixed(2);
@@ -186,12 +254,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function showStatus(msg, type) {
+    clearTimeout(statusTimer);
     statusDiv.textContent = msg;
-    statusDiv.className = 'status ' + type;
-    statusDiv.style.display = 'block';
-    if (type !== 'error') {
-      setTimeout(() => { statusDiv.style.display = 'none'; }, 4000);
-    }
+    statusDiv.className = 'status ' + (type || '');
+    statusDiv.style.display = msg ? 'block' : 'none';
+    if (type === 'success') statusTimer = setTimeout(() => { statusDiv.style.display = 'none'; }, 4000);
   }
 
   async function sendToEndpoint(productData) {
@@ -201,41 +268,15 @@ document.addEventListener('DOMContentLoaded', () => {
     showStatus('Sending to DogJams...', 'loading');
 
     try {
-      const response = await fetch(getEndpoint(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(productData),
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      let result = {};
-      try {
-        result = contentType.includes('application/json')
-          ? await response.json()
-          : { error: await response.text() };
-      } catch {
-        result = { error: `Non-JSON response (status ${response.status})` };
-      }
-
-      if (response.status === 409) {
-        showStatus('This product is already in your catalog.', 'error');
-      } else if (response.ok) {
-        showStatus('Product added to DogJams!', 'success');
-      } else {
-        showStatus(`Error: ${result.error || 'Failed to send product'}`, 'error');
-      }
+      const data = await ownerPost('product', productData);
+      if (!data.success) throw new Error('The server did not confirm the import.');
+      showStatus('Product saved. It appears on the site after Vercel rebuilds.', 'success');
     } catch (err) {
-      console.error('[DogJams] Network error:', err);
-      showStatus('Network error. Is the API reachable and permitted for this host?', 'error');
+      showStatus(err.status === 409 ? 'This product is already in your catalog.' :
+        (err.message || 'Could not reach DogJams.'), 'error');
     } finally {
       sendBtn.disabled = false;
       sendBtn.textContent = originalText;
     }
   }
 });
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}

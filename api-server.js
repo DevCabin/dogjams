@@ -23,6 +23,8 @@ const {
   findDuplicate,
 } = require('./lib/catalog');
 const { generateDescription } = require('./lib/openai');
+const { ownerFailure } = require('./lib/owner-auth');
+const ownerSession = require('./api/owner-session');
 const { createCheckoutSession, resolveOrigin } = require('./lib/checkout');
 
 const app = express();
@@ -36,8 +38,17 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'healthy', timestamp: new Date().toISOString() });
 });
 
-// Receive a product from the Chrome extension (or curl).
-app.post('/api/product', (req, res) => {
+function requireOwner(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store');
+  const denied = ownerFailure(req);
+  if (denied) return res.status(denied.status).json({ error: denied.error });
+  return next();
+}
+
+app.post('/api/owner-session', ownerSession);
+
+// Receive a product from the authenticated Chrome extension.
+app.post('/api/product', requireOwner, (req, res) => {
   const body = req.body || {};
   const invalid = validateProduct(body);
   if (invalid) return res.status(400).json({ error: invalid });
@@ -65,7 +76,7 @@ app.get('/api/products', (_req, res) => {
   res.json(readProducts());
 });
 
-app.post('/api/ai-description', async (req, res) => {
+app.post('/api/ai-description', requireOwner, async (req, res) => {
   try {
     const description = await generateDescription(req.body || {});
     return res.json({ description });
